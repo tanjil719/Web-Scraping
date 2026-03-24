@@ -61,8 +61,9 @@ export class AppService {
 
     console.log('Starting Medex scraping with Bright Data Web Unlocker API...');
 
-    for (let i = 1; i <= 25; i++) {
+    for (let i = 1; i < 30; i++) {
       const pageUrl = `https://medex.com.bd/brands?herbal=1&page=${i}`;
+      // const pageUrl = `https://medex.com.bd/brands?page=${i}`;
       console.log(`\nNavigating to Page ${i}: ${pageUrl}`);
 
       let pageLoaded = false;
@@ -82,7 +83,7 @@ export class AppService {
             {
               headers: {
                 'Content-Type': 'application/json',
-                Authorization: `Bearer 83348368943dbca5347fb60d35bb47463a8a3a997af2e6ea6a8f85133db1d726`,
+                Authorization: `Bearer 79edb5f9-0639-457b-ac5f-cea3322029f7`,
               },
               responseType: 'text', // Get raw HTML
               timeout: 120000, // Increased to 2 minutes for slow responses
@@ -168,7 +169,7 @@ export class AppService {
               {
                 headers: {
                   'Content-Type': 'application/json',
-                  Authorization: `Bearer 83348368943dbca5347fb60d35bb47463a8a3a997af2e6ea6a8f85133db1d726`,
+                  Authorization: `Bearer 79edb5f9-0639-457b-ac5f-cea3322029f7`,
                 },
                 responseType: 'text', // Get raw HTML
                 timeout: 120000, // Increased to 2 minutes
@@ -315,8 +316,13 @@ export class AppService {
               const qtyPerPack = parseInt(matchWithX[1], 10);
               const packs = parseInt(matchWithX[2], 10);
 
-              // If first number is 1, set quantityInBox to 1; otherwise, multiply normally
-              qtyInBox = qtyPerPack === 1 ? 1 : qtyPerPack * packs;
+              // Special case: Only for specific patterns 1×30, 1×60, 1×90, 1×21, set quantityInBox to 1
+              // For all other cases (1×35, 1×25, 6×10, etc.), multiply qtyPerPack * packs
+              const specificPackSizes = [30, 60, 90, 21, 15];
+              qtyInBox =
+                qtyPerPack === 1 && specificPackSizes.includes(packs)
+                  ? 1
+                  : qtyPerPack * packs;
             } else {
               // If 'x' is not present, check for single quantity format (20's pack: ৳ 280.00)
               const matchSinglePack = packInfo.match(/\((\d+)'s pack:/);

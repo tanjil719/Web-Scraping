@@ -6,7 +6,7 @@ import { Response } from 'express'; // Import from express for proper typing
 export class AppController {
   constructor(private readonly appService: AppService) {}
 
-  @Get('medicine-data')
+  @Get('/medicine-data')
   async getMedicineData(@Res() res: Response) {
     await this.appService.scrapeAndDownloadExcel(res);
   }
