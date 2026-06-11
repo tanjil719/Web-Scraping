@@ -33,6 +33,7 @@ export class AppService {
     });
   }
 
+
   async scrapeAndDownloadExcel(@Res() res: Response): Promise<void> {
     const browser = await puppeteer.launch({
       headless: true, // Set to true for production
