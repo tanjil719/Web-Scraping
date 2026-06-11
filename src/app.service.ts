@@ -1,41 +1,21 @@
 import { Injectable, Res } from '@nestjs/common';
 import * as puppeteer from 'puppeteer';
-import axios, { AxiosError } from 'axios';
-import axiosRetry from 'axios-retry';
 import * as ExcelJS from 'exceljs';
 import { Response } from 'express';
 
 @Injectable()
 export class AppService {
-  // constructor() {
-  //   // Configure axios-retry for 504 errors, retry up to 3 times with exponential backoff
-  //   axiosRetry(axios, {
-  //     retries: 3,
-  //     retryDelay: (retryCount) => {
-  //       return retryCount * 1000; // 1s, 2s, 3s delays
-  //     },
-  //     retryCondition: (error) => {
-  //       return error.response?.status === 504; // Retry only on 504
-  //     },
-  //   });
-  // }
-
-  constructor() {
-    // Configure axios-retry for 504 and 500 errors, retry up to 3 times with exponential backoff
-    axiosRetry(axios, {
-      retries: 3,
-      retryDelay: (retryCount) => {
-        return retryCount * 1000; // 1s, 2s, 3s delays
-      },
-      retryCondition: (error) => {
-        return error.response?.status === 504 || error.response?.status === 500; // Retry on 504 or 500
-      },
-    });
-  }
+  // ? Bright Data Browser API WebSocket URL (from your dashboard)
+  private readonly BRIGHT_DATA_WS_URL =
+    'wss://brd-customer-hl_f99497c6-zone-test:yx9ozfx911u4@brd.superproxy.io:9222';
 
   async scrapeAndDownloadExcel(@Res() res: Response): Promise<void> {
-    const browser = await puppeteer.launch({
-      headless: true, // Set to true for production
+    console.log('Connecting to Bright Data Browser API...');
+
+    // ? Connect to Bright Data's cloud browser via WebSocket
+    // Instead of launching a local browser, we CONNECT to their remote browser
+    const browser = await puppeteer.connect({
+      browserWSEndpoint: this.BRIGHT_DATA_WS_URL,
     });
 
     const page = await browser.newPage();
@@ -57,13 +37,12 @@ export class AppService {
       quantityInBox: number;
       medicine: boolean;
       productDetails: string;
-    }[] = []; // Updated to reflect new condition and column order
+    }[] = [];
 
-    console.log('Starting Medex scraping with Bright Data Web Unlocker API...');
+    console.log('Connected! Starting Medex scraping...');
 
-    for (let i = 1; i < 30; i++) {
+    for (let i = 1; i < 5; i++) {
       const pageUrl = `https://medex.com.bd/brands?herbal=1&page=${i}`;
-      // const pageUrl = `https://medex.com.bd/brands?page=${i}`;
       console.log(`\nNavigating to Page ${i}: ${pageUrl}`);
 
       let pageLoaded = false;
@@ -72,72 +51,34 @@ export class AppService {
 
       while (!pageLoaded && attempt < maxAttempts) {
         try {
-          // Use Bright Data Web Unlocker API with POST request, matching the curl command
-          const unlockResponse = await axios.post(
-            'https://api.brightdata.com/request',
-            {
-              zone: 'test1',
-              url: pageUrl,
-              format: 'raw',
-            },
-            {
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer 79edb5f9-0639-457b-ac5f-cea3322029f7`,
-              },
-              responseType: 'text', // Get raw HTML
-              timeout: 120000, // Increased to 2 minutes for slow responses
-            },
-          );
-
-          // Inject the unblocked HTML into Puppeteer for parsing
-          await page.setContent(unlockResponse.data, {
+          // ? Directly navigate - Bright Data handles proxy/unblocking automatically
+          await page.goto(pageUrl, {
             waitUntil: 'networkidle2',
             timeout: 120000,
           });
 
           pageLoaded = true;
+          console.log(`\tPage ${i} loaded successfully.`);
         } catch (error) {
-          if (
-            error instanceof AxiosError &&
-            (error.response?.status === 504 || error.response?.status === 500)
-          ) {
-            console.error(
-              `\t${error.response?.status} Error on page ${i} (Attempt ${attempt + 1}): ${error.message}`,
-            );
-            attempt++;
-            if (attempt < maxAttempts) {
-              await new Promise((resolve) =>
-                setTimeout(resolve, 1000 * attempt),
-              ); // Wait longer per attempt (1s, 2s, 3s)
-              continue; // Retry
-            }
+          attempt++;
+          console.error(
+            `\tAttempt ${attempt} failed for page ${i}: ${error.message}`,
+          );
+
+          if (attempt < maxAttempts) {
+            // Wait before retrying (1s, 2s, 3s)
+            await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
           } else {
             console.error(
-              `Error on page ${i}: ${error.message} (Status: ${error.response?.status})`,
+              `\tFailed to load page ${i} after ${maxAttempts} attempts. Skipping.`,
             );
-            if (error.response?.status === 404) {
-              console.error(
-                '404 Error: Verify zone configuration, URL, premium domains, or contact Bright Data support.',
-              );
-            } else if (error.response?.status === 402) {
-              console.error(
-                '402 Payment Required: Check account balance or add funds.',
-              );
-            }
-            break; // Exit loop on non-504/500 errors
           }
         }
       }
 
-      if (!pageLoaded) {
-        console.error(
-          `Failed to load page ${i} after ${maxAttempts} attempts. Skipping to next page.`,
-        );
-        continue; // Skip to next page if all retries fail
-      }
+      if (!pageLoaded) continue;
 
-      // Extract medicine links from the listing page
+      // ? Extract medicine links (same as before - no change needed here)
       const medicineLinks: string[] = await page.evaluate(() => {
         return Array.from(document.querySelectorAll('.hoverable-block'))
           .map((element) => (element as HTMLAnchorElement).href)
@@ -146,132 +87,77 @@ export class AppService {
 
       console.log(`Found ${medicineLinks.length} medicines on Page ${i}`);
 
-      // Visit each medicine page to extract details for Tablet, Capsule, or Powder for Suspension
+      // Visit each medicine page
       for (const [index, link] of medicineLinks.entries()) {
         console.log(
-          `\tProcessing medicine ${index + 1} of ${medicineLinks.length} `,
+          `\tProcessing medicine ${index + 1} of ${medicineLinks.length}`,
         );
 
-        let medicineType = 'Unknown';
         let attempt = 0;
         const maxAttempts = 3;
+        let medicineLoaded = false;
 
-        while (attempt < maxAttempts) {
+        while (attempt < maxAttempts && !medicineLoaded) {
           try {
-            // Use Bright Data Web Unlocker API to fetch unblocked content for the medicine page
-            const medicineResponse = await axios.post(
-              'https://api.brightdata.com/request',
-              {
-                zone: 'test1',
-                url: link,
-                format: 'raw',
-              },
-              {
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer 79edb5f9-0639-457b-ac5f-cea3322029f7`,
-                },
-                responseType: 'text', // Get raw HTML
-                timeout: 120000, // Increased to 2 minutes
-              },
-            );
-
-            // Inject the unblocked HTML into Puppeteer for parsing
-            await page.setContent(medicineResponse.data, {
+            // ? Just navigate directly - proxy is handled by Bright Data
+            await page.goto(link, {
               waitUntil: 'networkidle2',
               timeout: 120000,
             });
 
-            // Extract medicine type using the specified selector with proper typing
-            medicineType = await page.evaluate(() => {
-              const typeElement = document.querySelector(
-                '.h1-subtitle[title="Dosage Form"]',
-              ) as HTMLElement | null;
-              if (!typeElement) {
-                console.error('\tMedicine type element not found.');
-                return 'Unknown';
-              }
-              return typeElement.innerText.trim() ?? 'Unknown';
-            });
-
-            break; // Exit loop on success
+            medicineLoaded = true;
           } catch (error) {
-            if (
-              error instanceof AxiosError &&
-              (error.response?.status === 504 || error.response?.status === 500)
-            ) {
-              console.error(
-                `\t${error.response?.status} Error on medicine ${index + 1} (Attempt ${attempt + 1}): ${error.message}`,
+            attempt++;
+            console.error(
+              `\tAttempt ${attempt} failed for medicine ${index + 1}: ${error.message}`,
+            );
+
+            if (attempt < maxAttempts) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, 1000 * attempt),
               );
-              attempt++;
-              if (attempt < maxAttempts) {
-                await new Promise((resolve) =>
-                  setTimeout(resolve, 1000 * attempt),
-                ); // Wait longer per attempt (1s, 2s, 3s)
-                continue; // Retry
-              }
-            } else {
-              console.error(
-                `\tError on medicine ${index + 1}: ${error.message}`,
-              );
-              break; // Exit loop on non-504/500 errors
             }
           }
         }
 
-        // Split condition checking for each field
-        let productName = '';
-        productName = await page.evaluate(() => {
-          const productNameElement = document.querySelector(
-            'h1.page-heading-1-l',
-          );
+        if (!medicineLoaded) continue;
 
-          // Ensure productNameElement exists before accessing its properties
-          if (!productNameElement) return '';
-
-          // Extract only the first text node (ignoring <small>)
-          return productNameElement.childNodes[0]?.textContent?.trim() || '';
+        // ? All your existing page.evaluate() calls remain EXACTLY the same
+        let productName = await page.evaluate(() => {
+          const el = document.querySelector('h1.page-heading-1-l');
+          if (!el) return '';
+          return el.childNodes[0]?.textContent?.trim() || '';
         });
 
-        let genericName = '';
-        genericName = await page.evaluate(() => {
-          const genericNameElement = document.querySelector(
+        let genericName = await page.evaluate(() => {
+          const el = document.querySelector(
             'a[href^="https://medex.com.bd/generics/"]',
           ) as HTMLElement | null;
-          return genericNameElement?.innerText.trim() || '';
+          return el?.innerText.trim() || '';
         });
 
-        let companyName = '';
-
-        companyName = await page.evaluate(() => {
-          const companyNameElement = document.querySelector(
+        let companyName = await page.evaluate(() => {
+          const el = document.querySelector(
             'a[href^="https://medex.com.bd/companies/"]',
           ) as HTMLElement | null;
-          return companyNameElement?.innerText.trim() || '';
+          return el?.innerText.trim() || '';
         });
 
-        let strength = '';
-
-        strength = await page.evaluate(() => {
-          const strengthElement = document.querySelector(
+        let strength = await page.evaluate(() => {
+          const el = document.querySelector(
             'div[title="Strength"]',
           ) as HTMLElement | null;
-          return strengthElement?.innerText.trim() || '';
+          return el?.innerText.trim() || '';
         });
 
-        let form = '';
-
-        form = await page.evaluate(() => {
-          const formElement = document.querySelector(
+        let form = await page.evaluate(() => {
+          const el = document.querySelector(
             '.h1-subtitle[title="Dosage Form"]',
           ) as HTMLElement | null;
-          return formElement?.innerText.trim() || '';
+          return el?.innerText.trim() || '';
         });
 
-        let volume = '';
-        let salePrice = '';
-
-        // Get all package containers to handle multiple pricing options
+        // ? Packages extraction - same as before
         const packages = await page.evaluate(() => {
           const packagesWrapper = document.querySelector(
             '.col-xs-12.packages-wrapper',
@@ -281,6 +167,7 @@ export class AppService {
           const containers = Array.from(
             packagesWrapper.querySelectorAll('.package-container'),
           ) as HTMLElement[];
+
           return containers.map((container) => {
             const labelSpan = container.querySelector(
               'span',
@@ -292,75 +179,60 @@ export class AppService {
               '.pack-size-info',
             ) as HTMLElement | null;
 
-            const label = labelSpan?.innerText.trim() || '';
-            const price = priceSpan?.innerText.trim() || '';
-            const packInfo = packSizeInfo?.innerText.trim() || '';
-
-            return { label, price, packInfo };
+            return {
+              label: labelSpan?.innerText.trim() || '',
+              price: priceSpan?.innerText.trim() || '',
+              packInfo: packSizeInfo?.innerText.trim() || '',
+            };
           });
         });
 
-        // Process each package to create a row for each pricing option
+        // ? Package processing logic - same as before
         packages.forEach(({ label, price, packInfo }) => {
-          // Clean price to remove "৳" and extra spaces
-          let cleanedPrice = price.replace('৳', '').replace(/,/g, '').trim();
-
+          let cleanedPrice = price.replace('?', '').replace(/,/g, '').trim();
           let vol = '';
-          let qtyInBox = 1; // Use the calculated quantityInBox from above
+          let qtyInBox = 1;
+          let salePrice = '';
 
           if (packInfo) {
-            // Check if 'x' is present in pack info (e.g., (6 x 10: ৳ 720.00) or (1 x 10: ৳ 120.00))
             const matchWithX = packInfo.match(/\((\d+)\s*x\s*(\d+):/);
-
             if (matchWithX && matchWithX[1] && matchWithX[2]) {
               const qtyPerPack = parseInt(matchWithX[1], 10);
               const packs = parseInt(matchWithX[2], 10);
-
-              // Special case: Only for specific patterns 1×30, 1×60, 1×90, 1×21, set quantityInBox to 1
-              // For all other cases (1×35, 1×25, 6×10, etc.), multiply qtyPerPack * packs
               const specificPackSizes = [30, 60, 90, 21, 15];
               qtyInBox =
                 qtyPerPack === 1 && specificPackSizes.includes(packs)
                   ? 1
                   : qtyPerPack * packs;
             } else {
-              // If 'x' is not present, check for single quantity format (20's pack: ৳ 280.00)
               const matchSinglePack = packInfo.match(/\((\d+)'s pack:/);
               if (matchSinglePack && matchSinglePack[1]) {
-                qtyInBox = parseInt(matchSinglePack[1], 10); // e.g., 20
+                qtyInBox = parseInt(matchSinglePack[1], 10);
               }
             }
           }
 
-          // Check if packInfo contains "1 x something" format
           const matchWithX = packInfo.match(
-            /\((\d+)\s*x\s*(\d+):\s*৳\s*([\d,\.]+)/, // Allow numbers with commas
+            /\((\d+)\s*x\s*(\d+):\s*?\s*([\d,\.]+)/,
           );
-
           if (matchWithX && matchWithX[1] && matchWithX[2] && matchWithX[3]) {
             const qtyPerPack = parseInt(matchWithX[1], 10);
-            // const packPrice = matchWithX[3].trim(); // Extract price from the format
-            const packPrice = matchWithX[3].replace(/,/g, '').trim(); // Remove commas
-
-            // If first number is 1, set salePrice to the extracted pack price
+            const packPrice = matchWithX[3].replace(/,/g, '').trim();
             if (qtyPerPack === 1) {
-              cleanedPrice = packPrice; // Set salePrice to the price in the packInfo
+              cleanedPrice = packPrice;
             }
           }
 
-          // Set volume and salePrice based on label
           if (label.toLowerCase() === 'unit price:') {
-            salePrice = cleanedPrice; // e.g., "12.00"
-            vol = ''; // Empty volume for Unit Price
+            salePrice = cleanedPrice;
+            vol = '';
           } else {
-            salePrice = cleanedPrice; // e.g., "130.00" or "160.00"
-            vol = label.replace(/:|\s*$/, '').trim(); // e.g., "37.5 ml" or "50 ml" (remove ":" and trailing spaces)
-
-            // Check if vol is "Each device" and make it empty
+            salePrice = cleanedPrice;
+            vol = label.replace(/:|\s*$/, '').trim();
             if (
               vol.toLowerCase() === 'each device' ||
               vol.toLowerCase() === 'per pack' ||
-              vol.toLowerCase() === 'each pen need le' ||
+              vol.toLowerCase() === 'each pen needle' ||
               vol.toLowerCase() === 'each nasal inhaler stick'
             ) {
               vol = '';
@@ -371,12 +243,12 @@ export class AppService {
             ? (parseFloat(salePrice.replace(/,/g, '')) * 0.88)
                 .toFixed(2)
                 .toString()
-            : ''; // salePrice - (salePrice * 12%)
+            : '';
 
           const productDetails =
             `${productName} ${form} ${strength} ${vol}`.trim();
 
-          const medicineData = {
+          medicines.push({
             id: 0,
             productName,
             generic_id: 0,
@@ -392,27 +264,24 @@ export class AppService {
             quantityInBox: qtyInBox,
             medicine: true,
             productDetails,
-          };
-
-          medicines.push(medicineData);
-          // console.log(`\tFound medicine: ${JSON.stringify(medicineData)}`);
+          });
         });
       }
 
-      // Add a longer delay to mimic human behavior and avoid rate limits
+      // Delay between pages to mimic human behavior
       await new Promise((resolve) =>
         setTimeout(resolve, Math.random() * 5000 + 3000),
-      ); // 3–8 second delay between pages
+      );
     }
 
-    await browser.close();
+    // ? Use disconnect() instead of close() - we don't own this browser!
+    await browser.disconnect();
     console.log('\nScraping complete!');
 
-    // Generate and stream Excel file directly to the response
+    // ? Excel generation - same as before
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet('Medicines');
 
-    // Define column headers in the specified sequence
     worksheet.columns = [
       { header: 'id', key: 'id', width: 5 },
       { header: 'productName', key: 'productName', width: 30 },
@@ -431,12 +300,10 @@ export class AppService {
       { header: 'productDetails', key: 'productDetails', width: 40 },
     ];
 
-    // Add rows with medicine data
     medicines.forEach((medicine) => {
       worksheet.addRow(medicine);
     });
 
-    // Stream the Excel file to the response
     res.setHeader('Content-Disposition', 'attachment; filename=medicines.xlsx');
     res.setHeader(
       'Content-Type',
@@ -446,165 +313,3 @@ export class AppService {
     res.end();
   }
 }
-
-
-//******************************************** For Type only *****************************************************//
-
-//   import { Injectable } from '@nestjs/common';
-// import * as puppeteer from 'puppeteer';
-// import axios, { AxiosError } from 'axios';
-// import axiosRetry from 'axios-retry';
-//
-// @Injectable()
-// export class AppService {
-//   constructor() {
-//     // Configure axios-retry for 504 and 500 errors, retry up to 3 times with exponential backoff
-//     axiosRetry(axios, {
-//       retries: 3,
-//       retryDelay: (retryCount) => {
-//         return retryCount * 1000; // 1s, 2s, 3s delays
-//       },
-//       retryCondition: (error) => {
-//         return error.response?.status === 504 || error.response?.status === 500; // Retry on 504 or 500
-//       },
-//     });
-//   }
-
-// async scrapeMedex(): Promise<any> {
-//   const browser = await puppeteer.launch({
-//     headless: true, // Set to true for production
-//   });
-//
-//   const page = await browser.newPage();
-//   await page.setViewport({ width: 1280, height: 800 });
-//
-//   let totalMedicine = 0;
-//   const medicineTypeCounts: Record<string, number> = {};
-//   const newMedicineTypeLogs: { type: string; link: string }[] = []; // List to store new medicine type logs
-//
-//   console.log('Starting Medex scraping with Bright Data Web Unlocker API...');
-//
-//   for (let i = 1; i <= 814; i++) {
-//     const pageUrl = `https://medex.com.bd/brands?page=${i}`;
-//     console.log(`\nNavigating to Page ${i}: ${pageUrl}`);
-//
-//     let pageLoaded = false;
-//     let attempt = 0;
-//     const maxAttempts = 3;
-//
-//     while (!pageLoaded && attempt < maxAttempts) {
-//       try {
-//         // Use Bright Data Web Unlocker API with POST request, matching the curl command
-//         const unlockResponse = await axios.post(
-//           'https://api.brightdata.com/request',
-//           {
-//             zone: 'test',
-//             url: pageUrl,
-//             format: 'raw',
-//           },
-//           {
-//             headers: {
-//               'Content-Type': 'application/json',
-//               Authorization: `Bearer ad10a751ea778092e855a484594afba72f02c6e90de155b067297a67eb0d0232`,
-//             },
-//             responseType: 'text', // Get raw HTML
-//             timeout: 120000, // Increased to 2 minutes for slow responses
-//           },
-//         );
-//
-//         // Inject the unblocked HTML into Puppeteer for parsing
-//         await page.setContent(unlockResponse.data, {
-//           waitUntil: 'networkidle2',
-//           timeout: 120000,
-//         });
-//
-//         pageLoaded = true;
-//       } catch (error) {
-//         if (
-//           error instanceof AxiosError &&
-//           (error.response?.status === 504 || error.response?.status === 500)
-//         ) {
-//           console.error(
-//             `\t${error.response?.status} Error on page ${i} (Attempt ${attempt + 1}): ${error.message}`,
-//           );
-//           attempt++;
-//           if (attempt < maxAttempts) {
-//             await new Promise((resolve) =>
-//               setTimeout(resolve, 1000 * attempt),
-//             ); // Wait longer per attempt (1s, 2s, 3s)
-//             continue; // Retry
-//           }
-//         } else {
-//           console.error(
-//             `Error on page ${i}: ${error.message} (Status: ${error.response?.status})`,
-//           );
-//           if (error.response?.status === 404) {
-//             console.error(
-//               '404 Error: Verify zone configuration, URL, premium domains, or contact Bright Data support.',
-//             );
-//           } else if (error.response?.status === 402) {
-//             console.error(
-//               '402 Payment Required: Check account balance or add funds.',
-//             );
-//           }
-//           break; // Exit loop on non-504/500 errors
-//         }
-//       }
-//     }
-//
-//     if (!pageLoaded) {
-//       console.error(
-//         `Failed to load page ${i} after ${maxAttempts} attempts. Skipping to next page.`,
-//       );
-//       continue; // Skip to next page if all retries fail
-//     }
-//
-//     // Extract medicine links and types directly from the page using the hoverable-block structure
-//     const medicines = await page.evaluate(() => {
-//       return Array.from(document.querySelectorAll('.hoverable-block')).map(
-//         (element) => {
-//           const anchor = element as HTMLAnchorElement;
-//           const link = anchor.href;
-//           const typeElement = anchor.querySelector(
-//             'span.md-icon-container img.dosage-icon',
-//           );
-//           const type = typeElement
-//             ? (typeElement.getAttribute('title') ?? 'Unknown')
-//             : 'Unknown';
-//           return { link, type };
-//         },
-//       );
-//     });
-//
-//     console.log(`Found ${medicines.length} medicines on Page ${i}`);
-//     totalMedicine += medicines.length;
-//
-//     // Count medicine types and store new types with their links
-//     medicines.forEach(({ link, type }) => {
-//       if (!medicineTypeCounts[type]) {
-//         medicineTypeCounts[type] = 1;
-//         newMedicineTypeLogs.push({ type, link }); // Add to log list
-//         console.log(
-//           `\t************ New Medicine Type Found: ${type} - Link: ${link}`,
-//         );
-//       } else {
-//         medicineTypeCounts[type]++;
-//       }
-//     });
-//
-//     // Add a longer delay to mimic human behavior and avoid rate limits
-//     await new Promise((resolve) =>
-//       setTimeout(resolve, Math.random() * 5000 + 3000),
-//     ); // 3–8 second delay between pages
-//   }
-//
-//   await browser.close();
-//   console.log('\nScraping complete!');
-//
-//   return {
-//     totalMedicine,
-//     medicineTypeCounts,
-//     newMedicineTypeLogs, // Return the list of new medicine type logs
-//   };
-// }
-
