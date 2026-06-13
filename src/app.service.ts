@@ -62,9 +62,9 @@ export class AppService {
 
     console.log('Starting Medex scraping with Bright Data Web Unlocker API...');
 
-    for (let i = 1; i < 30; i++) {
-      const pageUrl = `https://medex.com.bd/brands?herbal=1&page=${i}`;
-      // const pageUrl = `https://medex.com.bd/brands?page=${i}`;
+    for (let i = 1; i < 11; i++) {
+      // const pageUrl = `https://medex.com.bd/brands?herbal=1&page=${i}`;
+      const pageUrl = `https://medex.com.bd/brands?page=${i}`;
       console.log(`\nNavigating to Page ${i}: ${pageUrl}`);
 
       let pageLoaded = false;
@@ -77,14 +77,14 @@ export class AppService {
           const unlockResponse = await axios.post(
             'https://api.brightdata.com/request',
             {
-              zone: 'test1',
+              zone: 'new_unlock',
               url: pageUrl,
               format: 'raw',
             },
             {
               headers: {
                 'Content-Type': 'application/json',
-                Authorization: `Bearer 79edb5f9-0639-457b-ac5f-cea3322029f7`,
+                Authorization: `Bearer b8cd8f4a-2925-451d-928d-ea19615aceab`,
               },
               responseType: 'text', // Get raw HTML
               timeout: 120000, // Increased to 2 minutes for slow responses
@@ -163,14 +163,14 @@ export class AppService {
             const medicineResponse = await axios.post(
               'https://api.brightdata.com/request',
               {
-                zone: 'test1',
+                zone: 'new_unlock',
                 url: link,
                 format: 'raw',
               },
               {
                 headers: {
                   'Content-Type': 'application/json',
-                  Authorization: `Bearer 79edb5f9-0639-457b-ac5f-cea3322029f7`,
+                  Authorization: `Bearer b8cd8f4a-2925-451d-928d-ea19615aceab`,
                 },
                 responseType: 'text', // Get raw HTML
                 timeout: 120000, // Increased to 2 minutes
